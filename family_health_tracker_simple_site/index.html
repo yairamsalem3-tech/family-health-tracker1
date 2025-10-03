@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Family Health Tracker</title>
+    <link rel="icon" href="/favicon.ico">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- UMD React + ReactDOM + Babel (no bundlers needed) -->
+    <script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
+    <style>
+      body { background: #f8fafc; }
+      .shadow-soft { box-shadow: 0 8px 30px rgba(0,0,0,0.06); }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <!-- Our app, written in JSX, compiled by Babel in the browser -->
+    <script type="text/babel">
+      const { useState, useEffect, useMemo } = React;
+
+      // Utils
+      const uid = () => Math.random().toString(36).slice(2, 9);
+      const todayISO = () => new Date().toISOString().slice(0, 10);
+      const fmtNum = (n, d = 2) => (Number.isFinite(n) ? n.toFixed(d) : "-");
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      function useLocalStorage(key, initialValue) {
+        const [value, setValue] = useState(() => {
+          try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : initialValue; } catch { return initialValue; }
+        });
+        useEffect(() => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }, [key, value]);
+        return [value, setValue];
+      }
+
+      // Data
+      const defaultMember = () => ({ id: uid(), name: "", sex: "unspecified", age: 14, heightCm: 160, weightKg: 55, kcalPerStep: 0.045, strideM: null, diet: { targetKcal: 2000 } });
+      const blankDay = (dateISO) => ({ date: dateISO, steps: 0, foods: [], wakeTime: "", sleepTime: "", memberId: null });
+      const blankWorkout = (dateISO) => ({ id: uid(), date: dateISO, exercises: [], memberId: null });
+
+      // Math
+      const estimateStrideM = (h, sex) => { const m = h/100; if (sex==="female") return 0.415*m; if (sex==="male") return 0.413*m; return 0.414*m; };
+      const stepsToKm = (steps, h, sex, s) => (steps * (s ?? estimateStrideM(h, sex))) / 1000;
+      const stepCalories = (steps, k=0.045) => steps * k;
+      function foodsTotals(foods) { return foods.reduce((a,f)=>({ kcal:a.kcal+Number(f.kcal||0), fatG:a.fatG+Number(f.fatG||0), proteinG:a.proteinG+Number(f.proteinG||0) }), {kcal:0,fatG:0,proteinG:0}); }
+      const dietAdherence = (actual, target) => !target||target<=0 ? null : clamp(100 - Math.abs(actual-target)/target*100, 0, 100);
+      const fatChangeKgFromCalories = (net) => net / 7700;
+      function aggregateDays(days, members, memberId, from, to) {
+        const m = members.find(x=>x.id===memberId);
+        const filtered = days.filter(d=>d.memberId===memberId && d.date>=from && d.date<=to);
+        const s = { steps:0, foodsKcal:0, foodsFatG:0, foodsProteinG:0, stepKcal:0, distanceKm:0, deficits:0, fatChangeKg:0, adherenceScores:[], days:filtered.length };
+        for (const d of filtered) {
+          const foods = foodsTotals(d.foods);
+          const stepK = stepCalories(d.steps, m.kcalPerStep);
+          const dist = stepsToKm(d.steps, m.heightCm, m.sex, m.strideM);
+          const net = foods.kcal - stepK;
+          s.steps += d.steps; s.foodsKcal += foods.kcal; s.foodsFatG += foods.fatG; s.foodsProteinG += foods.proteinG;
+          s.stepKcal += stepK; s.distanceKm += dist; s.deficits += net; s.fatChangeKg += fatChangeKgFromCalories(net);
+          const adh = dietAdherence(foods.kcal, m?.diet?.targetKcal); if (adh!==null) s.adherenceScores.push(adh);
+        }
+        const avg = s.adherenceScores.length ? s.adherenceScores.reduce((a,b)=>a+b,0)/s.adherenceScores.length : null;
+        return { ...s, avgAdherence: avg };
+      }
+      function aggregateWorkouts(workouts, memberId, from, to) {
+        const f = workouts.filter(w=>w.memberId===memberId && w.date>=from && w.date<=to);
+        const s = { sessions:0, totalSets:0, totalVolume:0 };
+        for (const w of f) { s.sessions += 1; for (const e of w.exercises) { const sets=+e.sets||0, reps=+e.reps||0, wt=+e.weightKg||0; s.totalSets += sets; s.totalVolume += sets*reps*wt; } }
+        return s;
+      }
+      const isoNDaysAgo = (n)=>{ const d=new Date(); d.setDate(d.getDate()-n); return d.toISOString().slice(0,10); };
+
+      // Simple on-device recipe generator
+      function generateRecipe({ cuisine="any", calories=500, proteinMin=20, vegetarian=false }) {
+        const cuisines = cuisine === "any" ? ["Mediterranean","Italian","Japanese","Mexican","Indian","Middle Eastern","Thai"] : [cuisine];
+        const pick = (arr)=>arr[Math.floor(Math.random()*arr.length)];
+        const basesVeg = ["quinoa","lentils","chickpeas","tofu","tempeh","bulgur","brown rice"];
+        const basesOmni = ["chicken breast","salmon","turkey mince","eggs","cottage cheese","tuna"];
+        const vegs = ["cucumber","cherry tomatoes","spinach","broccoli","bell pepper","zucchini","carrot"];
+        const herbs = ["parsley","basil","cilantro","mint","dill"];
+        const acids = ["lemon juice","lime juice","apple cider vinegar"];
+        const fats = ["olive oil","tahini","yogurt","peanut butter"];
+        const spice = ["paprika","garlic","cumin","oregano","ginger"];
+        const chosenCuisine = pick(cuisines);
+        const base = vegetarian ? pick(basesVeg) : pick(basesVeg.concat(basesOmni));
+        const title = `${chosenCuisine} ${base} power bowl`;
+        const protein = Math.max(proteinMin, Math.round(18 + Math.random()*20));
+        const kcal = Math.round(calories * (0.9 + Math.random()*0.2));
+        const ing = [base, pick(vegs), pick(vegs), pick(herbs), pick(acids), pick(fats), pick(spice)];
+        const steps = [
+          `Cook ${base} if needed (10–15 min).`,
+          `Chop veggies and herbs.`,
+          `Whisk ${pick(acids)} with ${pick(fats)} and ${pick(spice)} for dressing.`,
+          `Assemble bowl and drizzle dressing.`,
+          `Taste and adjust salt/pepper.`,
+        ];
+        return { title, cuisine: chosenCuisine, targetCalories: kcal, estProteinG: protein, ingredients: ing, steps };
+      }
+
+      function App() {
+        const [tab, setTab] = useState("Members");
+        const [members, setMembers] = useLocalStorage("fht_members", [{...defaultMember(), name:"Me"}]);
+        const [selectedMemberId, setSelectedMemberId] = useLocalStorage("fht_selectedMemberId", members[0]?.id || null);
+        const [dayLogs, setDayLogs] = useLocalStorage("fht_dayLogs", []);
+        const [workouts, setWorkouts] = useLocalStorage("fht_workouts", []);
+        const selectedMember = members.find(m=>m.id===selectedMemberId) || members[0];
+
+        useEffect(()=>{ if (!members.find(m=>m.id===selectedMemberId) && members[0]) setSelectedMemberId(members[0].id); }, [members, selectedMemberId]);
+
+        const upsertMember = (m)=> setMembers(prev=>{ const i=prev.findIndex(x=>x.id===m.id); if (i===-1) return [...prev,m]; const c=[...prev]; c[i]=m; return c; });
+        const deleteMember = (id)=>{ setMembers(prev=>prev.filter(m=>m.id!==id)); setDayLogs(prev=>prev.filter(d=>d.memberId!==id)); setWorkouts(prev=>prev.filter(w=>w.memberId!==id)); };
+        const getOrCreateDay = (memberId, dateISO)=>{ const ex = dayLogs.find(d=>d.memberId===memberId && d.date===dateISO); if (ex) return ex; const fresh = {...blankDay(dateISO), memberId}; setDayLogs(p=>[...p,fresh]); return fresh; };
+        const saveDay = (day)=> setDayLogs(prev=>{ const i=prev.findIndex(d=>d.memberId===day.memberId && d.date===day.date); if (i===-1) return [...prev,day]; const c=[...prev]; c[i]=day; return c; });
+        const upsertWorkout = (w)=> setWorkouts(prev=>{ const i=prev.findIndex(x=>x.id===w.id); if (i===-1) return [...prev,w]; const c=[...prev]; c[i]=w; return c; });
+
+        const TabButton = ({label}) => (
+          <button onClick={()=>setTab(label)} className={(tab===label?"bg-black text-white":"bg-white text-gray-700 border")+" px-4 py-2 rounded-2xl text-sm font-medium transition shadow"}>{label}</button>
+        );
+        const MemberPicker = () => (
+          <div className="flex items-center gap-3 flex-wrap">
+            <label className="text-sm text-gray-500">Member:</label>
+            <select className="border rounded-xl px-3 py-2" value={selectedMemberId || ""} onChange={(e)=>setSelectedMemberId(e.target.value)}>
+              {members.map(m=>(<option key={m.id} value={m.id}>{m.name || "Unnamed"}</option>))}
+            </select>
+          </div>
+        );
+
+        return (
+          <div className="min-h-screen text-gray-900">
+            <div className="max-w-6xl mx-auto p-6">
+              <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+                <h1 className="text-2xl md:text-3xl font-bold">Family Health Tracker</h1>
+                <div className="flex gap-2 flex-wrap">
+                  {["Members","Today","Gym","Diet","Recipes","Leaderboard"].map(t=>(<TabButton key={t} label={t}/>))}
+                </div>
+              </header>
+
+              <div className="mt-6">
+                {tab==="Members" && <MembersTab members={members} onSave={upsertMember} onDelete={deleteMember} />}
+                {tab==="Today" && <TodayTab member={selectedMember} day={getOrCreateDay(selectedMember.id, todayISO())} onSaveDay={saveDay}><MemberPicker/></TodayTab>}
+                {tab==="Gym" && <GymTab member={selectedMember} workouts={workouts.filter(w=>w.memberId===selectedMember.id)} onSave={(w)=>upsertWorkout(w)} onCreate={()=>{ const w={...blankWorkout(todayISO()), memberId:selectedMember.id}; upsertWorkout(w); }}><MemberPicker/></GymTab>}
+                {tab==="Diet" && <DietTab member={selectedMember} onSave={upsertMember}><MemberPicker/></DietTab>}
+                {tab==="Recipes" && <RecipesTab />}
+                {tab==="Leaderboard" && <LeaderboardTab members={members} dayLogs={dayLogs} workouts={workouts} />}
+              </div>
+
+              <footer className="mt-10 text-xs text-gray-500">
+                <p>Estimates only. For medical advice, consult a professional. Data stays in your browser.</p>
+              </footer>
+            </div>
+          </div>
+        );
+      }
+
+      function MembersTab({ members, onSave, onDelete }) {
+        const [draft, setDraft] = useState(null);
+        return (
+          <div className="grid md:grid-cols-2 gap-6">
+            <div className="space-y-3">
+              <h2 className="text-xl font-semibold">Family Members</h2>
+              <button className="px-3 py-2 rounded-xl bg-black text-white text-sm shadow" onClick={()=>setDraft({...defaultMember()})}>+ Add member</button>
+              <div className="grid gap-3">
+                {members.map(m=>(
+                  <div key={m.id} className="bg-white rounded-2xl p-4 shadow-soft border">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-medium text-lg">{m.name || "Unnamed"}</div>
+                        <div className="text-sm text-gray-500">{m.sex}, {m.age}y • {m.heightCm}cm • {m.weightKg}kg</div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button className="text-sm px-3 py-1.5 rounded-xl border" onClick={()=>setDraft({...m})}>Edit</button>
+                        <button className="text-sm px-3 py-1.5 rounded-xl border text-red-600" onClick={()=>onDelete(m.id)}>Delete</button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="bg-white rounded-2xl p-4 shadow-soft border min-h-[200px]">
+              <h3 className="font-semibold mb-3">{draft?"Edit Member":"Details"}</h3>
+              {draft? <MemberForm draft={draft} setDraft={setDraft} onSave={()=>{ onSave(draft); setDraft(null); }} /> : <p className="text-sm text-gray-500">Select a member to view or edit.</p>}
+            </div>
+          </div>
+        );
+      }
+      function MemberForm({ draft, setDraft, onSave }) {
+        return (
+          <div className="grid grid-cols-2 gap-3 text-sm">
+            <label className="col-span-2">
+              <div className="mb-1">Name</div>
+              <input className="w-full border rounded-xl px-3 py-2" value={draft.name} onChange={(e)=>setDraft({...draft, name:e.target.value})} placeholder="e.g., Alex"/>
+            </label>
+            <label>
+              <div className="mb-1">Sex</div>
+              <select className="w-full border rounded-xl px-3 py-2" value={draft.sex} onChange={(e)=>setDraft({...draft, sex:e.target.value})}>
+                <option value="unspecified">Unspecified</option>
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+              </select>
+            </label>
+            <label>
+              <div className="mb-1">Age (years)</div>
+              <input type="number" className="w-full border rounded-xl px-3 py-2" value={draft.age} onChange={(e)=>setDraft({...draft, age:Number(e.target.value)})}/>
+            </label>
+            <label>
+              <div className="mb-1">Height (cm)</div>
+              <input type="number" className="w-full border rounded-xl px-3 py-2" value={draft.heightCm} onChange={(e)=>setDraft({...draft, heightCm:Number(e.target.value)})}/>
+            </label>
+            <label>
+              <div className="mb-1">Weight (kg)</div>
+              <input type="number" className="w-full border rounded-xl px-3 py-2" value={draft.weightKg} onChange={(e)=>setDraft({...draft, weightKg:Number(e.target.value)})}/>
+            </label>
+            <label>
+              <div className="mb-1">Stride (m) – optional</div>
+              <input type="number" step="0.01" className="w-full border rounded-xl px-3 py-2" value={draft.strideM ?? ""} onChange={(e)=>setDraft({...draft, strideM:e.target.value?Number(e.target.value):null})} placeholder="Auto from height"/>
+            </label>
+            <label>
+              <div className="mb-1">Kcal per step</div>
+              <input type="number" step="0.001" className="w-full border rounded-xl px-3 py-2" value={draft.kcalPerStep} onChange={(e)=>setDraft({...draft, kcalPerStep:Number(e.target.value)})}/>
+            </label>
+            <label className="col-span-2">
+              <div className="mb-1">Diet daily calories target</div>
+              <input type="number" className="w-full border rounded-xl px-3 py-2" value={draft.diet?.targetKcal ?? 2000} onChange={(e)=>setDraft({...draft, diet:{ targetKcal:Number(e.target.value) }})}/>
+            </label>
+            <div className="col-span-2 flex gap-2 mt-2">
+              <button className="px-3 py-2 rounded-xl bg-black text-white" onClick={onSave}>Save member</button>
+            </div>
+          </div>
+        );
+      }
+
+      function TodayTab({ member, day, onSaveDay, children }) {
+        const [working, setWorking] = useState({ ...day, memberId: member.id });
+        useEffect(()=>setWorking({ ...day, memberId: member.id }), [day.date, member.id]);
+
+        const foodsSum = useMemo(()=>foodsTotals(working.foods), [working.foods]);
+        const stepKcal = useMemo(()=>stepCalories(working.steps, member.kcalPerStep), [working.steps, member.kcalPerStep]);
+        const distanceKm = useMemo(()=>stepsToKm(working.steps, member.heightCm, member.sex, member.strideM), [working.steps, member]);
+        const adherence = useMemo(()=>dietAdherence(foodsSum.kcal, member?.diet?.targetKcal), [foodsSum.kcal, member?.diet?.targetKcal]);
+        const net = foodsSum.kcal - stepKcal;
+        const fatKg = fatChangeKgFromCalories(net);
+
+        const addFood = ()=> setWorking({...working, foods:[...working.foods, { id: uid(), name:"", kcal:0, fatG:0, proteinG:0 }]});
+        const updateFood = (id, patch)=> setWorking({...working, foods: working.foods.map(f=>f.id===id?{...f, ...patch}:f)});
+        const removeFood = (id)=> setWorking({...working, foods: working.foods.filter(f=>f.id!==id)});
+
+        const [scanPreview, setScanPreview] = useState(null);
+        const onScanPhoto = (file)=>{
+          const reader = new FileReader();
+          reader.onload = ()=> setScanPreview(reader.result);
+          reader.readAsDataURL(file);
+          const detected = [
+            { name:"grilled chicken", kcal:220, fatG:6, proteinG:38 },
+            { name:"mixed salad", kcal:80, fatG:3, proteinG:2 },
+            { name:"rice (1 cup)", kcal:200, fatG:0.4, proteinG:4 },
+          ];
+          setWorking(w=>({...w, foods:[...w.foods, ...detected.map(x=>({id:uid(), ...x}))]}));
+        };
+
+        return (
+          <div className="grid gap-6">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-3">
+                {children}
+                <input type="date" className="border rounded-xl px-3 py-2" value={working.date} onChange={(e)=>setWorking({...working, date:e.target.value})}/>
+              </div>
+              <div className="flex gap-2">
+                <button className="px-3 py-2 rounded-xl border" onClick={()=>setWorking({...day, memberId: member.id})}>Reset</button>
+                <button className="px-3 py-2 rounded-xl bg-black text-white" onClick={()=>onSaveDay(working)}>Save day</button>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-6">
+              <div className="bg-white rounded-2xl p-4 shadow-soft border">
+                <h3 className="font-semibold mb-2">Steps & Sleep</h3>
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <label>
+                    <div className="mb-1">Steps</div>
+                    <input type="number" className="w-full border rounded-xl px-3 py-2" value={working.steps} onChange={(e)=>setWorking({...working, steps:Number(e.target.value)})}/>
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label><div className="mb-1">Wake</div><input type="time" className="w-full border rounded-xl px-3 py-2" value={working.wakeTime} onChange={(e)=>setWorking({...working, wakeTime:e.target.value})}/></label>
+                    <label><div className="mb-1">Sleep</div><input type="time" className="w-full border rounded-xl px-3 py-2" value={working.sleepTime} onChange={(e)=>setWorking({...working, sleepTime:e.target.value})}/></label>
+                  </div>
+                </div>
+                <div className="mt-3 text-sm text-gray-600">
+                  <div>Distance: <b>{fmtNum(distanceKm, 2)} km</b></div>
+                  <div>Active calories (steps): <b>{fmtNum(stepKcal, 0)} kcal</b></div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 shadow-soft border">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-semibold">Food Log</h3>
+                  <label className="text-xs cursor-pointer px-2 py-1 border rounded-xl">📷 Scan photo
+                    <input type="file" accept="image/*" className="hidden" onChange={(e)=> e.target.files?.[0] && onScanPhoto(e.target.files[0]) }/>
+                  </label>
+                </div>
+                {scanPreview && <img src={scanPreview} alt="preview" className="w-full max-h-40 object-cover rounded-xl mb-2"/>}
+                <div className="grid gap-2">
+                  {working.foods.map(f=>(
+                    <div key={f.id} className="grid grid-cols-12 gap-2 items-center text-sm">
+                      <input className="col-span-4 border rounded-xl px-3 py-2" placeholder="Food name" value={f.name} onChange={(e)=>updateFood(f.id,{name:e.target.value})}/>
+                      <input type="number" className="col-span-2 border rounded-xl px-3 py-2" placeholder="kcal" value={f.kcal} onChange={(e)=>updateFood(f.id,{kcal:Number(e.target.value)})}/>
+                      <input type="number" className="col-span-2 border rounded-xl px-3 py-2" placeholder="fat (g)" value={f.fatG} onChange={(e)=>updateFood(f.id,{fatG:Number(e.target.value)})}/>
+                      <input type="number" className="col-span-2 border rounded-xl px-3 py-2" placeholder="protein (g)" value={f.proteinG} onChange={(e)=>updateFood(f.id,{proteinG:Number(e.target.value)})}/>
+                      <button className="col-span-1 text-red-600" onClick={()=>removeFood(f.id)}>×</button>
+                    </div>
+                  ))}
+                  <button className="px-3 py-2 rounded-xl border text-sm" onClick={addFood}>+ Add food</button>
+                </div>
+                <div className="mt-3 text-sm text-gray-600">
+                  <div>Total eaten: <b>{fmtNum(foodsSum.kcal, 0)} kcal</b> • Fat: <b>{fmtNum(foodsSum.fatG, 1)} g</b> • Protein: <b>{fmtNum(foodsSum.proteinG, 1)} g</b></div>
+                  <div>Net calories (eaten − active): <b>{fmtNum(net, 0)} kcal</b></div>
+                  <div>Est. fat change today: <b>{fmtNum(fatKg * 1000, 1)} g</b> {fatKg<0?"lost":fatKg>0?"gained":""}</div>
+                  <div>Diet adherence: <b>{adherence===null?"—":fmtNum(adherence,0)+"%"}</b></div>
+                </div>
+                <p className="text-[11px] text-gray-500 mt-2">Photo scan is a demo. For real scanning, connect a food API later.</p>
+              </div>
+
+              <TipsCard member={member} />
+            </div>
+          </div>
+        );
+      }
+      function TipsCard({ member }) {
+        const stride = member.strideM ?? estimateStrideM(member.heightCm, member.sex);
+        return (
+          <div className="bg-white rounded-2xl p-4 shadow-soft border">
+            <h3 className="font-semibold mb-2">Quick Info</h3>
+            <ul className="text-sm text-gray-700 space-y-1">
+              <li>Auto stride: {fmtNum(stride, 2)} m/step</li>
+              <li>Kcal/step setting: {fmtNum(member.kcalPerStep, 3)} kcal</li>
+              <li>Diet target: {member?.diet?.targetKcal || "—"} kcal</li>
+              <li className="text-gray-500 text-xs">(Change these in Members/Diet tabs)</li>
+            </ul>
+          </div>
+        );
+      }
+
+      function GymTab({ member, workouts, onSave, onCreate, children }) {
+        const [selectedId, setSelectedId] = useState(workouts[workouts.length-1]?.id || null);
+        useEffect(()=>{ setSelectedId(workouts[workouts.length-1]?.id || null); }, [member.id]);
+        const selected = workouts.find(w=>w.id===selectedId) || null;
+        const summary7 = useMemo(()=>aggregateWorkouts(workouts, member.id, isoNDaysAgo(6), todayISO()), [workouts, member.id]);
+        const summaryPrev7 = useMemo(()=>aggregateWorkouts(workouts, member.id, isoNDaysAgo(13), isoNDaysAgo(7)), [workouts, member.id]);
+        const setsDelta = summary7.totalSets - summaryPrev7.totalSets;
+        const volumeDelta = summary7.totalVolume - summaryPrev7.totalVolume;
+
+        return (
+          <div className="grid gap-6">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-3">
+                {children}
+                <button className="px-3 py-2 rounded-xl border" onClick={onCreate}>+ New session</button>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-6">
+              <div className="bg-white rounded-2xl p-4 shadow-soft border">
+                <h3 className="font-semibold mb-2">Sessions</h3>
+                <div className="grid gap-2 max-h-[360px] overflow-auto pr-1">
+                  {workouts.map(w=>(
+                    <button key={w.id} onClick={()=>setSelectedId(w.id)} className={`text-left p-3 rounded-xl border ${selectedId===w.id?"bg-black text-white":"bg-white"}`}>
+                      <div className="text-sm font-medium">{w.date}</div>
+                      <div className="text-xs opacity-80">{w.exercises.length} exercise(s)</div>
+                    </button>
+                  ))}
+                  {workouts.length===0 && <div className="text-sm text-gray-500">No workouts yet. Create your first session.</div>}
+                </div>
+              </div>
+              <div className="bg-white rounded-2xl p-4 shadow-soft border">
+                <h3 className="font-semibold mb-2">Edit Session</h3>
+                {selected ? <WorkoutEditor value={selected} onChange={(w)=>onSave({...w, memberId: member.id})}/> : <p className="text-sm text-gray-500">Pick a session to edit.</p>}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 shadow-soft border">
+              <h3 className="font-semibold mb-2">Weekly Progress (last 7 days vs. previous 7)</h3>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                <Stat label="Sessions" value={summary7.sessions} delta={summary7.sessions - summaryPrev7.sessions} />
+                <Stat label="Total sets" value={summary7.totalSets} delta={setsDelta} />
+                <Stat label="Total volume" value={fmtNum(summary7.totalVolume, 0) + " kg-reps"} delta={volumeDelta} />
+                <Stat label="Avg sets / session" value={summary7.sessions ? fmtNum(summary7.totalSets / summary7.sessions, 1) : "0.0"} />
+              </div>
+            </div>
+          </div>
+        );
+      }
+      function WorkoutEditor({ value, onChange }) {
+        const addExercise = ()=> onChange({ ...value, exercises:[...value.exercises, { id: uid(), name:"", sets:3, reps:10, weightKg:0 }] });
+        const updateExercise = (id, patch)=> onChange({ ...value, exercises: value.exercises.map(e=>e.id===id?{...e, ...patch}:e) });
+        const removeExercise = (id)=> onChange({ ...value, exercises: value.exercises.filter(e=>e.id!==id) });
+        return (
+          <div className="grid gap-3 text-sm">
+            <label className="grid grid-cols-2 gap-3 items-center">
+              <span>Date</span>
+              <input type="date" className="border rounded-xl px-3 py-2" value={value.date} onChange={(e)=>onChange({...value, date:e.target.value})}/>
+            </label>
+            <div className="grid gap-2">
+              {value.exercises.map(ex=>(
+                <div key={ex.id} className="grid grid-cols-12 gap-2 items-center">
+                  <input className="col-span-4 border rounded-xl px-3 py-2" placeholder="Exercise" value={ex.name} onChange={(e)=>updateExercise(ex.id, { name:e.target.value })}/>
+                  <input type="number" className="col-span-2 border rounded-xl px-3 py-2" placeholder="Sets" value={ex.sets} onChange={(e)=>updateExercise(ex.id, { sets:Number(e.target.value) })}/>
+                  <input type="number" className="col-span-2 border rounded-xl px-3 py-2" placeholder="Reps" value={ex.reps} onChange={(e)=>updateExercise(ex.id, { reps:Number(e.target.value) })}/>
+                  <input type="number" className="col-span-3 border rounded-xl px-3 py-2" placeholder="Weight (kg)" value={ex.weightKg} onChange={(e)=>updateExercise(ex.id, { weightKg:Number(e.target.value) })}/>
+                  <button className="col-span-1 text-red-600" onClick={()=>removeExercise(ex.id)}>×</button>
+                </div>
+              ))}
+              <button className="px-3 py-2 rounded-xl border" onClick={addExercise}>+ Add exercise</button>
+            </div>
+          </div>
+        );
+      }
+      function Stat({ label, value, delta }) {
+        return (
+          <div className="p-4 bg-white rounded-2xl border shadow-soft">
+            <div className="text-xs text-gray-500">{label}</div>
+            <div className="text-xl font-semibold">{value}</div>
+            {(typeof delta === "number" && delta !== 0) && (
+              <div className={`text-xs mt-1 ${delta>0?"text-green-600":"text-red-600"}`}>
+                {delta>0?"+":""}{typeof value === "string" ? delta : Math.round(delta)} vs prev
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      function DietTab({ member, onSave, children }) {
+        const [draft, setDraft] = useState(member);
+        useEffect(()=>setDraft(member), [member.id]);
+        return (
+          <div className="grid gap-6">
+            <div className="flex items-center gap-3">{children}</div>
+            <div className="bg-white rounded-2xl p-4 shadow-soft border max-w-xl">
+              <h3 className="font-semibold mb-2">Daily Diet Target</h3>
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <label className="col-span-2">
+                  <div className="mb-1">Calories target (kcal/day)</div>
+                  <input type="number" className="w-full border rounded-xl px-3 py-2" value={draft.diet?.targetKcal ?? 2000} onChange={(e)=>setDraft({...draft, diet:{ targetKcal:Number(e.target.value) }})}/>
+                </label>
+                <div className="col-span-2 flex gap-2 mt-2">
+                  <button className="px-3 py-2 rounded-xl bg-black text-white" onClick={()=>onSave(draft)}>Save</button>
+                </div>
+              </div>
+              <p className="text-xs text-gray-500 mt-3">"Healthiest eating" on the Leaderboard = closest to this target as a % (higher is better).</p>
+            </div>
+          </div>
+        );
+      }
+
+      function RecipesTab() {
+        const [form, setForm] = useState({ cuisine:"any", calories:500, proteinMin:20, vegetarian:false });
+        const [result, setResult] = useState(null);
+        const onGenerate = ()=> setResult(generateRecipe(form));
+        return (
+          <div className="grid md:grid-cols-2 gap-6">
+            <div className="bg-white rounded-2xl p-4 shadow-soft border">
+              <h3 className="font-semibold mb-2">Ask for a healthy dish</h3>
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <label className="col-span-2">
+                  <div className="mb-1">Cuisine</div>
+                  <select className="w-full border rounded-xl px-3 py-2" value={form.cuisine} onChange={(e)=>setForm({...form, cuisine:e.target.value})}>
+                    <option value="any">Any</option><option>Mediterranean</option><option>Italian</option><option>Japanese</option><option>Mexican</option><option>Indian</option><option>Middle Eastern</option><option>Thai</option>
+                  </select>
+                </label>
+                <label>
+                  <div className="mb-1">Calories target</div>
+                  <input type="number" className="w-full border rounded-xl px-3 py-2" value={form.calories} onChange={(e)=>setForm({...form, calories:Number(e.target.value)})}/>
+                </label>
+                <label>
+                  <div className="mb-1">Protein minimum (g)</div>
+                  <input type="number" className="w-full border rounded-xl px-3 py-2" value={form.proteinMin} onChange={(e)=>setForm({...form, proteinMin:Number(e.target.value)})}/>
+                </label>
+                <label className="col-span-2 flex items-center gap-2">
+                  <input type="checkbox" checked={form.vegetarian} onChange={(e)=>setForm({...form, vegetarian:e.target.checked})}/>
+                  <span>Vegetarian</span>
+                </label>
+                <div className="col-span-2">
+                  <button className="px-3 py-2 rounded-xl bg-black text-white" onClick={onGenerate}>Generate recipe</button>
+                </div>
+              </div>
+            </div>
+            <div className="bg-white rounded-2xl p-4 shadow-soft border">
+              <h3 className="font-semibold mb-2">Result</h3>
+              {result ? (
+                <div className="text-sm space-y-2">
+                  <div className="text-lg font-semibold">{result.title}</div>
+                  <div className="text-gray-500">Cuisine: {result.cuisine} • Target: {result.targetCalories} kcal • ~Protein: {result.estProteinG} g</div>
+                  <div className="font-medium mt-2">Ingredients</div>
+                  <ul className="list-disc pl-5">{result.ingredients.map((x,i)=>(<li key={i}>{x}</li>))}</ul>
+                  <div className="font-medium mt-2">How to make</div>
+                  <ol className="list-decimal pl-5">{result.steps.map((x,i)=>(<li key={i}>{x}</li>))}</ol>
+                </div>
+              ) : <p className="text-sm text-gray-500">Tell me what you want above, then click Generate.</p>}
+            </div>
+          </div>
+        );
+      }
+
+      function LeaderboardTab({ members, dayLogs, workouts }) {
+        const [period, setPeriod] = useState("day");
+        const [date, setDate] = useState(todayISO());
+        const range = useMemo(()=>{
+          if (period === "day") return { from: date, to: date };
+          const to = date; const fromD = new Date(date); fromD.setDate(fromD.getDate()-6); const from = fromD.toISOString().slice(0,10);
+          return { from, to };
+        }, [period, date]);
+        const memberStats = useMemo(()=> members.map(m=>({ m, agg: aggregateDays(dayLogs, members, m.id, range.from, range.to), wk: aggregateWorkouts(workouts, m.id, range.from, range.to) })), [members, dayLogs, workouts, range]);
+
+        function pickWinner(getScore, highest=true) {
+          const sorted = memberStats.map(x=>({ name:x.m.name||"Unnamed", score:getScore(x), id:x.m.id })).filter(x=>x.score!==null && Number.isFinite(x.score));
+          if (!sorted.length) return null;
+          sorted.sort((a,b)=> (highest ? b.score - a.score : a.score - b.score));
+          return sorted[0];
+        }
+        const winners = {
+          mostSteps: pickWinner(x=>x.agg.steps, true),
+          mostCaloriesBurned: pickWinner(x=>x.agg.stepKcal, true),
+          mostFatLost: pickWinner(x=>-x.agg.fatChangeKg, true),
+          healthiestEating: pickWinner(x=>(x.agg.avgAdherence ?? null), true),
+          mostDistanceKm: pickWinner(x=>x.agg.distanceKm, true),
+          mostSets: pickWinner(x=>x.wk.totalSets, true),
+          mostVolume: pickWinner(x=>x.wk.totalVolume, true),
+        };
+
+        return (
+          <div className="grid gap-6">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-3 text-sm">
+                <label className="flex items-center gap-2 border rounded-xl px-3 py-2 bg-white"><span>Period</span>
+                  <select className="outline-none" value={period} onChange={(e)=>setPeriod(e.target.value)}>
+                    <option value="day">Day</option><option value="week">Week</option>
+                  </select>
+                </label>
+                <input type="date" className="border rounded-xl px-3 py-2 bg-white" value={date} onChange={(e)=>setDate(e.target.value)}/>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+              <WinCard title={`Most steps (${period})`} win={winners.mostSteps} suffix="steps" />
+              <WinCard title={`Most calories burned (${period})`} win={winners.mostCaloriesBurned} suffix="kcal" />
+              <WinCard title={`Most fat lost (${period})`} win={winners.mostFatLost} format={(v)=> fmtNum(v*1000,0)+" g" } />
+              <WinCard title={`Most distance (${period})`} win={winners.mostDistanceKm} suffix="km" format={(v)=> fmtNum(v,2) } />
+              <WinCard title={`Healthiest eating (${period})`} win={winners.healthiestEating} suffix="score" format={(v)=> fmtNum(v,0)+"%" } />
+              <WinCard title={`Most sets (${period})`} win={winners.mostSets} suffix="sets" />
+              <WinCard title={`Most gym volume (${period})`} win={winners.mostVolume} suffix="kg-reps" />
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 shadow-soft border">
+              <h3 className="font-semibold mb-2">Full table</h3>
+              <div className="overflow-auto">
+                <table className="min-w-full text-sm">
+                  <thead><tr className="text-left text-gray-500">
+                    <th className="p-2">Member</th>
+                    <th className="p-2">Steps</th>
+                    <th className="p-2">Distance (km)</th>
+                    <th className="p-2">Step kcal</th>
+                    <th className="p-2">Food kcal</th>
+                    <th className="p-2">Protein (g)</th>
+                    <th className="p-2">Net kcal</th>
+                    <th className="p-2">Fat change (g)</th>
+                    <th className="p-2">Diet adherence</th>
+                    <th className="p-2">Gym sets</th>
+                    <th className="p-2">Gym volume</th>
+                  </tr></thead>
+                  <tbody>
+                    {memberStats.map(({m, agg, wk})=>(
+                      <tr key={m.id} className="border-t">
+                        <td className="p-2">{m.name || "Unnamed"}</td>
+                        <td className="p-2">{agg.steps}</td>
+                        <td className="p-2">{fmtNum(agg.distanceKm, 2)}</td>
+                        <td className="p-2">{fmtNum(agg.stepKcal, 0)}</td>
+                        <td className="p-2">{fmtNum(agg.foodsKcal, 0)}</td>
+                        <td className="p-2">{fmtNum(agg.foodsProteinG, 0)}</td>
+                        <td className="p-2">{fmtNum(agg.deficits, 0)}</td>
+                        <td className="p-2">{fmtNum(agg.fatChangeKg*1000, 0)}</td>
+                        <td className="p-2">{agg.avgAdherence===null?"—":fmtNum(agg.avgAdherence,0)+"%"}</td>
+                        <td className="p-2">{wk.totalSets}</td>
+                        <td className="p-2">{fmtNum(wk.totalVolume, 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      }
+      function WinCard({ title, win, suffix, format }) {
+        return (
+          <div className="bg-white rounded-2xl p-4 shadow-soft border">
+            <div className="text-sm text-gray-500">{title}</div>
+            {win ? (
+              <div className="mt-1 text-lg"><b>{win.name}</b> — {format ? format(win.score) : `${Math.round(win.score)} ${suffix || ""}`}</div>
+            ) : <div className="mt-1 text-sm text-gray-500">No data for this period.</div>}
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+    </script>
+  </body>
+</html>
